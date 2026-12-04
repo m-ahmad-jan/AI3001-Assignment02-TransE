@@ -1,0 +1,6 @@
+spouseOf
+parentOf
+childOf
+grandparentOf
+livesIn
+hasResident
