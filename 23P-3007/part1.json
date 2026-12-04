@@ -1,0 +1,4 @@
+{"1a": {"dist": {"A": 6, "B": 3, "C": 4, "D": 2, "E": 5}, "raw_rank": 2, "filtered_rank": 1},
+ "1b": {"d_true": 4, "d_corrupt": 1, "loss_before": 5,
+        "h_new": [4, 1], "r_new": [1, 1], "t_new": [5, 5.5], "tc_new": [5, 3.5],
+        "d_true_new": 3.5, "d_corrupt_new": 1.5, "loss_after": 4}}
