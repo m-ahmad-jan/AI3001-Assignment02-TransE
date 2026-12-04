@@ -41,13 +41,53 @@ def summarise(ranks):
 # ------------------------------------------------------------------ TODO 1: rules and the clean test set
 def is_derivable(triple, train_set, train_by_hr):
     """True if the test triple can be obtained from TRAIN by one of the rules in the handout (Part 3.1)."""
-    raise NotImplementedError
+    h, r, t = triple
+    # (a) inverse / symmetric rule: (t, inv(r), h) is a training triple
+    if r in INV and (t, INV[r], h) in train_set:
+        return True
+    # (b) composition: grandparentOf(h, t) if parentOf(h, m) and parentOf(m, t) are in train
+    if r == "grandparentOf":
+        for m in train_by_hr.get((h, "parentOf"), []):
+            if (m, "parentOf", t) in train_set:
+                return True
+    return False
 
 
-def rule_baseline_ranks(test, train, ents):
+def rule_baseline_ranks(test, train, ents, known=None):
     """Rule-only baseline of Part 3.2. Return one rank per query: for each test triple, the tail query first
-    and then the head query. Candidates a rule fires for score 1, all others 0; ties get the AVERAGE rank."""
-    raise NotImplementedError
+    and then the head query. Candidates a rule fires for score 1, all others 0; ties get the AVERAGE rank.
+    known: triples to filter with (default train + test). Pass it explicitly when `test` is only a subset."""
+    if known is None:
+        known = set(train) | set(test)
+    train_set = set(train)
+    by_hr = {}
+    for h, r, t in train:
+        by_hr.setdefault((h, r), []).append(t)
+
+    def rank_of(target, score_of, is_known):
+        # score_of(e): 1 if a rule produces the candidate, else 0 (HIGHER is better here)
+        s_target = score_of(target)
+        better = tied = 0
+        for e in ents:
+            if e == target or is_known(e):         # skip the target and other known true answers
+                continue
+            s = score_of(e)
+            if s > s_target:
+                better += 1
+            elif s == s_target:
+                tied += 1
+        return 1 + better + 0.5 * tied
+
+    ranks = []
+    for h, r, t in test:
+        # tail query (h, r, ?): is (h, r, e) derivable?
+        ranks.append(rank_of(t, lambda e: int(is_derivable((h, r, e), train_set, by_hr)),
+                             lambda e: (h, r, e) in known))
+        # head query (?, r, t): is (e, r, t) derivable? (for grandparentOf this is the
+        # reversed chain: e parentOf m, m parentOf t)
+        ranks.append(rank_of(h, lambda e: int(is_derivable((e, r, t), train_set, by_hr)),
+                             lambda e: (e, r, t) in known))
+    return [float(x) for x in ranks]
 
 
 # ------------------------------------------------------------------ TODO 2: the model
