@@ -51,18 +51,105 @@ def rule_baseline_ranks(test, train, ents):
 
 
 # ------------------------------------------------------------------ TODO 2: the model
+def update_step(E, R, h, r, t, h_neg, t_neg, lr, margin):
+    """One margin-loss update (rule from Part 1b) for a batch of index arrays.
+    Every change is computed from the OLD E and R, and only then applied.
+    Returns the new E, new R and the summed loss of the batch (before the update)."""
+    diff_pos = E[h] + R[r] - E[t]                  # h + r - t
+    diff_neg = E[h_neg] + R[r] - E[t_neg]          # h' + r - t'
+    loss = margin + np.abs(diff_pos).sum(axis=1) - np.abs(diff_neg).sum(axis=1)
+    active = loss > 0                              # skip triples whose loss is 0
+    if not active.any():
+        return E, R, 0.0
+
+    g = np.sign(diff_pos[active])                  # sign(h + r - t), sign(0) = 0
+    g_neg = np.sign(diff_neg[active])              # sign(h' + r - t')
+
+    # Collect every change first, then apply them all at once.
+    # (np.add.at adds correctly when the same entity appears twice in a batch.)
+    dE = np.zeros_like(E)
+    dR = np.zeros_like(R)
+    np.add.at(dE, h[active], -lr * g)              # h  <- h  - lr*g
+    np.add.at(dE, t[active], +lr * g)              # t  <- t  + lr*g
+    np.add.at(dE, h_neg[active], +lr * g_neg)      # h' <- h' + lr*g'
+    np.add.at(dE, t_neg[active], -lr * g_neg)      # t' <- t' - lr*g'
+    np.add.at(dR, r[active], -lr * (g - g_neg))    # r  <- r  - lr*(g - g')
+    return E + dE, R + dR, float(loss[active].sum())
+
+
 def train_model(train, ents, dim, epochs, lr, margin, seed):
     """Train TransE from scratch with numpy and return whatever object your ranking function needs
     (e.g. a dict with the entity matrix E, relation matrix R and the index maps).
     Follow the training recipe in the handout (Part 2). Use np.random.default_rng(seed)."""
-    raise NotImplementedError
+    rng = np.random.default_rng(seed)
+
+    # Give every entity and relation a number (row index in the matrices).
+    ent_id = {e: i for i, e in enumerate(ents)}
+    rel_id = {r: i for i, r in enumerate(RELATIONS)}
+    triples = np.array([[ent_id[h], rel_id[r], ent_id[t]] for h, r, t in train])
+
+    # Initialisation: uniform in [-b, b], then every row scaled to length 1 (once).
+    b = 6 / np.sqrt(dim)
+    E = rng.uniform(-b, b, size=(len(ents), dim))
+    R = rng.uniform(-b, b, size=(len(RELATIONS), dim))
+    E = E / np.linalg.norm(E, axis=1, keepdims=True)
+    R = R / np.linalg.norm(R, axis=1, keepdims=True)
+
+    batch_size = 64
+    loss_history = []
+    for epoch in range(epochs):
+        order = rng.permutation(len(triples))          # shuffle the training triples
+        epoch_loss = 0.0
+        for start in range(0, len(order), batch_size):
+            batch = triples[order[start:start + batch_size]]
+            h, r, t = batch[:, 0], batch[:, 1], batch[:, 2]
+
+            # Negative sampling: corrupt the head or the tail (50/50) with a random entity.
+            corrupt_head = rng.random(len(batch)) < 0.5
+            random_ent = rng.integers(0, len(ents), size=len(batch))
+            h_neg = np.where(corrupt_head, random_ent, h)
+            t_neg = np.where(corrupt_head, t, random_ent)
+
+            E, R, batch_loss = update_step(E, R, h, r, t, h_neg, t_neg, lr, margin)
+            epoch_loss += batch_loss
+
+            # After every batch: entity vectors back to length 1 (relations are left alone).
+            E = E / np.linalg.norm(E, axis=1, keepdims=True)
+        loss_history.append(epoch_loss)
+
+    return {"E": E, "R": R, "ent_id": ent_id, "rel_id": rel_id, "loss_history": loss_history}
 
 
 def filtered_ranks(model, queries, known, ents):
     """Filtered ranks of Part 2.4 for a list of test triples. Return one rank per query: for each triple the
     tail query first, then the head query. Remove every OTHER known true answer from the candidates (known =
     train + test as a set of triples); ties get the AVERAGE rank (1 + #strictly better + 0.5 * #tied others)."""
-    raise NotImplementedError
+    E, R, ent_id, rel_id = model["E"], model["R"], model["ent_id"], model["rel_id"]
+
+    # For fast filtering: all known tails of (h, r) and all known heads of (r, t).
+    known_tails, known_heads = {}, {}
+    for h, r, t in known:
+        known_tails.setdefault((h, r), set()).add(t)
+        known_heads.setdefault((r, t), set()).add(h)
+
+    def average_rank(scores, target, other_true):
+        keep = np.ones(len(ents), dtype=bool)
+        for e in other_true:                       # remove every OTHER known true answer
+            if e != target:
+                keep[ent_id[e]] = False
+        keep[ent_id[target]] = False               # the target is compared separately
+        s_target = scores[ent_id[target]]
+        others = scores[keep]
+        return 1 + np.sum(others < s_target) + 0.5 * np.sum(others == s_target)
+
+    ranks = []
+    for h, r, t in queries:
+        hv, rv, tv = E[ent_id[h]], R[rel_id[r]], E[ent_id[t]]
+        tail_scores = np.abs(hv + rv - E).sum(axis=1)   # (h, r, ?) every entity as tail
+        ranks.append(average_rank(tail_scores, t, known_tails[(h, r)]))
+        head_scores = np.abs(E + rv - tv).sum(axis=1)   # (?, r, t) every entity as head
+        ranks.append(average_rank(head_scores, h, known_heads[(r, t)]))
+    return [float(x) for x in ranks]
 
 
 # ------------------------------------------------------------------ provided: orchestration
